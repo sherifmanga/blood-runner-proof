@@ -39,14 +39,77 @@ jobs:
           exec > >(tee -a "$EV") 2>&1
           echo "=== android cdylib ==="
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          NDK=$(ls -d "$SDK"/ndk/* 2>/dev/null | tail -1)
+          NDK="${ANDROID_NDK_HOME:-$(ls -d "$SDK"/ndk/* 2>/dev/null | tail -1)}"
           export ANDROID_NDK_HOME="$NDK" ANDROID_NDK_ROOT="$NDK"
           export PATH="$HOME/.blood/bin:$PATH"
           echo "NDK=$NDK"
           mkdir -p "$RUNNER_TEMP/app/src" && cd "$RUNNER_TEMP/app"
           printf 'Workspace { members: ["."] }\n' > workspace.blood
           printf 'Package {\n name: "androidapp"\n src: "src"\n ffi: .Some { value: Ffi {\n symbols: ["android_proof_add"]\n common: Link { c_sources: ["src/e.c"], c_flags: ["-std=c23"] }\n } }\n}\n' > package.blood
-          printf 'namespace androidapp;\n\n@export("android_proof_add")\nfn proof_add(a: i64, b: i64) -> i64 {\n let xs: Vec = []\n xs.push(1u64)\n let _ = xs.len()\n a + b\n}\n' > src/lib.blood
+          printf 'namespace androidapp;\n\n@export("android_proof_add")\nfn proof_add(a: i64, b: i64) -> i64 {\n let xs: Vec<u64> = []\n xs.push(1u64)\n let _ = xs.len()\n a + b\n}\n' > src/lib.blood
+          cat > src/e.c <<'CEOF'
+          #include <android/native_activity.h>
+          #include <jni.h>
+          __attribute__((visibility("default"))) void ANativeActivity_onCreate(
+              ANativeActivity *a, void *s, size_t n) { (void)a; (void)s; (void)n; }
+          __attribute__((visibility("default"))) jint JNI_OnLoad(JavaVM *v, void *r) {
+            (void)v; (void)r; return JNI_VERSION_1_6; }
+          CEOF
+          blood build androidapp --emit cdylib --target android-arm64 -o libapp.so 2>&1 | head -30
+          echo "--- artifact ---"
+          ls -l libapp.so 2>&1
+          file libapp.so 2>&1
+          readelf -h libapp.so 2>&1 | grep -E "Class|Machine|Type"
+          readelf -d libapp.so 2>&1 | grep -E "NEEDED|SONAME"
+          readelf --dyn-syms libapp.so 2>&1 | grep -E "ANativeActivity_onCreate|JNI_OnLoad|android_proof_add"
+
+on:
+  push:
+    paths: ['.github/workflows/android.yml']
+  workflow_dispatch:
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood
+        run: |
+          EV="$RUNNER_TEMP/ev.txt"
+          exec > >(tee -a "$EV") 2>&1
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.blood/bin:$PATH"
+          blood --version
+
+      - name: SDK and NDK
+        run: |
+          EV="$RUNNER_TEMP/ev.txt"
+          exec > >(tee -a "$EV") 2>&1
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "SDK=$SDK"
+          echo "ndk: $(ls "$SDK/ndk" 2>&1 | tr '\n' ' ')"
+          echo "build-tools: $(ls "$SDK/build-tools" 2>&1 | tr '\n' ' ')"
+          echo "platforms: $(ls "$SDK/platforms" 2>&1 | tr '\n' ' ')"
+          echo "NDK env: $ANDROID_NDK_HOME $ANDROID_NDK_ROOT $NDK_HOME"
+
+      - name: Android arm64 cdylib
+        continue-on-error: true
+        run: |
+          EV="$RUNNER_TEMP/ev.txt"
+          exec > >(tee -a "$EV") 2>&1
+          echo "=== android cdylib ==="
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          NDK="${ANDROID_NDK_HOME:-$(ls -d "$SDK"/ndk/* 2>/dev/null | tail -1)}"
+          export ANDROID_NDK_HOME="$NDK" ANDROID_NDK_ROOT="$NDK"
+          export PATH="$HOME/.blood/bin:$PATH"
+          echo "NDK=$NDK"
+          mkdir -p "$RUNNER_TEMP/app/src" && cd "$RUNNER_TEMP/app"
+          printf 'Workspace { members: ["."] }\n' > workspace.blood
+          printf 'Package {\n name: "androidapp"\n src: "src"\n ffi: .Some { value: Ffi {\n symbols: ["android_proof_add"]\n common: Link { c_sources: ["src/e.c"], c_flags: ["-std=c23"] }\n } }\n}\n' > package.blood
+          printf 'namespace androidapp;\n\n@export("android_proof_add")\nfn proof_add(a: i64, b: i64) -> i64 {\n let xs: Vec<u64> = []\n xs.push(1u64)\n let _ = xs.len()\n a + b\n}\n' > src/lib.blood
           cat > src/e.c <<'CEOF'
           #include <android/native_activity.h>
           #include <jni.h>
@@ -71,7 +134,7 @@ jobs:
           echo "=== apk ==="
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           BT=$(ls -d "$SDK"/build-tools/* 2>/dev/null | tail -1)
-          JAR=$(ls -d "$SDK"/platforms/android-*/android.jar 2>/dev/null | tail -1)
+          JAR=$(ls -d "$SDK"/platforms/android-36/android.jar 2>/dev/null || ls -d "$SDK"/platforms/android-*/android.jar | tail -1)
           echo "BT=$BT JAR=$JAR"
           cd "$RUNNER_TEMP/app" || exit 0
           cat > AndroidManifest.xml <<'MEOF'
