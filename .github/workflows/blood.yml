@@ -1,0 +1,98 @@
+name: blood-proof
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Machine facts
+        run: |
+          EV="$RUNNER_TEMP/evidence.txt"
+          exec > >(tee -a "$EV") 2>&1
+          echo "=== machine ==="
+          echo "RUNNER_OS=$RUNNER_OS RUNNER_ARCH=$RUNNER_ARCH image=${ImageOS:-unknown}"
+          echo "cpus=$(nproc)"
+          free -m | head -2
+          clang --version | head -2
+          df -h / | tail -1
+
+      - name: Install Blood
+        run: |
+          EV="$RUNNER_TEMP/evidence.txt"
+          exec > >(tee -a "$EV") 2>&1
+          echo "=== install ==="
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.blood/bin:$PATH"
+          echo "which=$(command -v blood)"
+          blood --version
+
+      - name: CLI surface
+        run: |
+          EV="$RUNNER_TEMP/evidence.txt"
+          exec > >(tee -a "$EV") 2>&1
+          echo "=== blood --help ==="
+          blood --help 2>&1 | head -60 || true
+          echo "=== blood build --help ==="
+          blood build --help 2>&1 | head -60 || true
+          echo "=== blood pkg search android ==="
+          blood pkg search android 2>&1 | head -20 || true
+
+      - name: Build and run hello
+        continue-on-error: true
+        run: |
+          EV="$RUNNER_TEMP/evidence.txt"
+          exec > >(tee -a "$EV") 2>&1
+          echo "=== hello project ==="
+          mkdir -p "$RUNNER_TEMP/proj"
+          cd "$RUNNER_TEMP/proj"
+          blood new hello
+          cd hello
+          echo "--- files after new ---"
+          find . -type f | sort | head -40
+          echo "--- blood test ---"
+          blood test || echo "TEST_FAILED=$?"
+          echo "--- blood run ---"
+          blood run || echo "RUN_FAILED=$?"
+          echo "--- blood build ---"
+          blood build --release || blood build || echo "BUILD_FAILED=$?"
+          echo "--- artifacts over 1k ---"
+          find . -type f -size +1k -exec ls -l {} \; | head -30
+          echo "--- executable outputs ---"
+          find . -type f -perm -u+x -exec file {} \; | head -20
+          for f in $(find . -type f -perm -u+x | head -5); do
+            echo "--- run $f ---"
+            "./$f" 2>&1 | head -5 || true
+          done
+
+      - name: Android target probe
+        continue-on-error: true
+        run: |
+          EV="$RUNNER_TEMP/evidence.txt"
+          exec > >(tee -a "$EV") 2>&1
+          echo "=== android probe ==="
+          echo "--- build help mentions ---"
+          blood build --help 2>&1 | grep -i -E "android|target|abi|apk" || echo "no android/target/abi/apk mention in build help"
+          echo "--- attempt android target ---"
+          cd "$RUNNER_TEMP/proj/hello" 2>/dev/null || cd "$RUNNER_TEMP"
+          blood build --target aarch64-linux-android 2>&1 | head -20 || true
+          echo "--- attempt apk ---"
+          blood apk --help 2>&1 | head -10 || true
+
+      - name: Summary
+        if: always()
+        run: |
+          EV="$RUNNER_TEMP/evidence.txt"
+          {
+            echo "## Blood on a free public runner"
+            echo ""
+            echo '```'
+            tail -c 40000 "$EV" 2>/dev/null || echo "no evidence file"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
